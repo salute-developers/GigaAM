@@ -120,6 +120,8 @@ python train.py \
 | `--vocab` | `None` | Target vocabulary file (SSL backbone only): a `.json` list |
 | `--build_vocab_from_manifest` | off | Derive the character vocabulary from the train manifest transcriptions (SSL backbone only) |
 | `--save_vocab` | `None` | Optional path to dump the resolved vocabulary as JSON |
+| `--streaming_modes` | `None` | Future contexts in ms sampled uniformly per training batch; `0` is full (offline) context, repeat a value to weight it. Example: `0 0 0 160 320 640` trains half of the batches offline and the rest in the three streaming modes. Omit to train offline only. Streaming-capable models only (`v4_*`, `multilingual_v2_*`) |
+| `--val_streaming_modes` | `None` | Extra future contexts in ms to report validation WER for (logged as `val/wer_s<ms>`); checkpoint selection still uses the offline `val/wer` |
 
 #### Scheduling (epochs vs steps)
 

@@ -76,6 +76,21 @@ def parse_args() -> argparse.Namespace:
     vocab_src.add_argument("--vocab", type=str, default=None)
     vocab_src.add_argument("--build_vocab_from_manifest", action="store_true")
     p.add_argument("--save_vocab", type=str, default=None)
+    p.add_argument(
+        "--streaming_modes",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Future contexts (ms) sampled uniformly per training batch; 0 is full "
+        "context, repeat a value to weight it. Example: 0 0 0 160 320 640",
+    )
+    p.add_argument(
+        "--val_streaming_modes",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Extra future contexts (ms) to report validation WER for",
+    )
 
     args = p.parse_args()
     assert (args.max_steps is not None) ^ (
@@ -201,6 +216,8 @@ def main():
         time_width=args.time_width,
         cli_args=vars(args),
         language=args.language,
+        streaming_modes=args.streaming_modes,
+        val_streaming_modes=args.val_streaming_modes,
     )
 
     ckpt_cb = ModelCheckpoint(

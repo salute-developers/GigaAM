@@ -1,4 +1,5 @@
 import math
+import random
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import editdistance
@@ -34,6 +35,8 @@ class GigaAMFineTuner(pl.LightningModule):
         cli_args: Optional[Dict[str, Any]] = None,
         language: Optional[str] = None,
         head_lr_multiplier: float = 1.0,
+        streaming_modes: Optional[List[int]] = None,
+        val_streaming_modes: Optional[List[int]] = None,
     ):
         super().__init__()
         self.save_hyperparameters(ignore=["model", "cli_args"])
@@ -66,6 +69,21 @@ class GigaAMFineTuner(pl.LightningModule):
         )
         self.hparams["language"] = self._language
         self._blank_id = blank_id
+        # Future contexts in ms sampled per training batch; 0 means full context.
+        self._streaming_modes = list(streaming_modes or [])
+        self._val_streaming_modes = [ms for ms in (val_streaming_modes or []) if ms]
+        self._left_context = {
+            int(c.future_context_ms): int(c.left_context)
+            for c in (model.cfg.get("streaming") or {}).get("contexts", [])
+        }
+        for ms in self._streaming_modes + self._val_streaming_modes:
+            if ms and ms not in self._left_context:
+                raise ValueError(
+                    f"Unsupported future context {ms} ms; "
+                    f"model has {sorted(self._left_context)}"
+                )
+        self._frame_shift_ms = getattr(model.encoder, "frame_shift_ms", None)
+        self._val_mode_errors: Dict[int, List[float]] = {}
         self._rnnt_subbatch_size = rnnt_subbatch_size
         self._freeze_encoder_epochs = freeze_encoder_epochs
 
@@ -158,7 +176,9 @@ class GigaAMFineTuner(pl.LightningModule):
             fused_log_softmax=True,
         )
 
-    def _encode(self, wavs: Tensor, wav_lens: Tensor) -> Tuple[Tensor, Tensor]:
+    def _encode(
+        self, wavs: Tensor, wav_lens: Tensor, future_ms: Optional[int] = None
+    ) -> Tuple[Tensor, Tensor]:
         amp_dev = next(self.parameters()).device.type
         with torch.amp.autocast(amp_dev, enabled=False):
             features, feat_lens = self.preprocessor(wavs.float(), wav_lens)
@@ -173,6 +193,14 @@ class GigaAMFineTuner(pl.LightningModule):
             else None
         )
         kwargs = {"lang_embedding": embedding} if embedding is not None else {}
+        if future_ms is None and self.training and self._streaming_modes:
+            future_ms = random.choice(self._streaming_modes)
+        if future_ms:
+            # Same chunk-masked pass the model uses for streaming inference.
+            kwargs.update(
+                chunk_size=int(future_ms / self._frame_shift_ms),
+                left_context=self._left_context[future_ms],
+            )
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self._encoder_frozen()
         ):
@@ -330,6 +358,12 @@ class GigaAMFineTuner(pl.LightningModule):
         errs, wds = self._errors(encoded, enc_lens, labels)
         self._val_errors += errs
         self._val_words += wds
+        for ms in self._val_streaming_modes:
+            enc_s, len_s = self._encode(wavs, wav_lens, future_ms=ms)
+            errs, wds = self._errors(enc_s, len_s, labels)
+            total = self._val_mode_errors.setdefault(ms, [0, 0])
+            total[0] += errs
+            total[1] += wds
         self.log("val/loss", loss, sync_dist=True, batch_size=wavs.size(0))
 
     def on_validation_epoch_end(self):
@@ -339,6 +373,16 @@ class GigaAMFineTuner(pl.LightningModule):
             dist.all_reduce(errs_t, op=dist.ReduceOp.SUM)
             dist.all_reduce(wds_t, op=dist.ReduceOp.SUM)
         self._val_errors = self._val_words = 0
+        for ms in self._val_streaming_modes:
+            e, w = self._val_mode_errors.pop(ms, [0, 0])
+            mode_t = torch.tensor([e, w], device=self.device, dtype=torch.float64)
+            if self.trainer.world_size > 1 and dist.is_initialized():
+                dist.all_reduce(mode_t, op=dist.ReduceOp.SUM)
+            if mode_t[1].item() > 0:
+                mode_wer = (mode_t[0] / mode_t[1]).item()
+                self.log(f"val/wer_s{ms}", mode_wer, sync_dist=False)
+                if self.trainer.is_global_zero:
+                    print(f"  [val] streaming {ms} ms: val/wer={mode_wer:.4f}")
         if wds_t.item() <= 0:
             return
         wer = (errs_t / wds_t).item()
