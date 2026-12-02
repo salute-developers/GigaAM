@@ -1623,6 +1623,17 @@ class ZapformerEncoder(StreamingEncoder):
             return torch.ones(size, size, device=device, dtype=torch.bool)
         return self._attention_mask(q, k, chunk, window_size)
 
+    def _context_window(self, chunk, left_context=32):
+        """Attention window (left, right) in frames for a chunk size.
+
+        Released modes keep their trained window; any other chunk size sees
+        left_context frames of history and nothing past its own chunk, as all
+        released streaming modes do.
+        """
+        if not self.dual_mode:
+            return self.window_size
+        return self._context_modes.get(chunk, (left_context, 0))
+
     def _attention_mask(self, q, k, chunk, window_size=None):
         qc, kc = q // chunk, k // chunk
         base_allowed = qc == kc
@@ -1658,7 +1669,7 @@ class ZapformerEncoder(StreamingEncoder):
         chunk = state.chunk_size if state is not None else chunk_size
         if chunk is None:
             chunk = -1 if self.dual_mode else self.chunk_size
-        window = self._context_modes[chunk] if self.dual_mode else self.window_size
+        window = self._context_window(chunk, left_context)
         if state is not None:
             return self._stream_forward(
                 audio_signal, length, state, final, lang_embedding
@@ -1722,6 +1733,7 @@ class ZapformerEncoder(StreamingEncoder):
         ds,
         n_past,
         history_frames,
+        left_context=32,
     ):
         # Track downsampled attention positions.
         qpos = position + torch.arange(x.shape[1], device=x.device)[None, :, None] * ds
@@ -1733,9 +1745,7 @@ class ZapformerEncoder(StreamingEncoder):
         window = (
             None
             if self.dual_mode and isinstance(chunk_size, Tensor)
-            else (
-                self._context_modes[chunk_size] if self.dual_mode else self.window_size
-            )
+            else self._context_window(chunk_size, left_context)
         )
         allowed = self._attention_mask(qpos, kpos, chunk_size, window)
         # Mask padding and unfilled history.
@@ -1787,6 +1797,7 @@ class ZapformerEncoder(StreamingEncoder):
                 ds,
                 n_past,
                 history_q.shape[1],
+                state.left_context,
             )
             if geometry is not None:
                 geometry[key] = masks
