@@ -78,11 +78,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--save_vocab", type=str, default=None)
     p.add_argument(
         "--streaming_modes",
-        type=int,
+        type=lambda x: 0 if x == "fc" else int(x),
         nargs="+",
         default=None,
-        help="Future contexts (ms) sampled uniformly per training batch; 0 is full "
-        "context, repeat a value to weight it. Example: 0 0 0 160 320 640",
+        help="Future contexts (ms) sampled uniformly per training batch; fc is full "
+        "context, repeat a value to weight it. Example: fc fc fc 160 320 640",
     )
     p.add_argument(
         "--val_streaming_modes",
