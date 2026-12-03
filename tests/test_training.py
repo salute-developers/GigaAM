@@ -470,33 +470,19 @@ def test_dual_finetune_gradients_and_reload(tmp_path, kind):
     )
 
 
-def test_streaming_modes_any_compatible_context():
+def test_streaming_modes_from_ssl():
     import torch
     from omegaconf import open_dict
     from test_language import tiny_conditioned
 
     from train_utils.module import GigaAMFineTuner
 
-    def saved_contexts(tuner):
-        contexts = tuner.hparams["model_cfg"]["streaming"]["contexts"]
-        return {c["future_context_ms"]: c["left_context"] for c in contexts}
-
     model = tiny_conditioned()
-    # A listed mode keeps its left context, others get 32; trained modes are saved.
     with open_dict(model.cfg):
-        model.cfg.streaming.contexts[1].left_context = 64  # 320 ms
+        del model.cfg.streaming  # SSL backbones have no cfg.streaming
     blank = model.decodings["raw"].blank_id
-    tuner = GigaAMFineTuner(
-        model, blank, streaming_modes=[0, 320, 400], val_streaming_modes=[480]
-    )
-    assert tuner._left_context == {320: 64, 400: 32, 480: 32}
-    assert saved_contexts(tuner) == {160: 32, 320: 64, 400: 32, 640: 32}
+    tuner = GigaAMFineTuner(model, blank, streaming_modes=[0, 160, 400])
+    contexts = tuner.hparams["model_cfg"]["streaming"]["contexts"]
+    assert [c["future_context_ms"] for c in contexts] == [160, 400]
     encoded, _ = tuner._encode(torch.randn(1, 771), torch.tensor([771]), future_ms=400)
     assert encoded.isfinite().all()
-
-    # SSL backbones have no cfg.streaming.
-    model = tiny_conditioned()
-    with open_dict(model.cfg):
-        del model.cfg.streaming
-    tuner = GigaAMFineTuner(model, blank, streaming_modes=[0, 160, 400])
-    assert saved_contexts(tuner) == {160: 32, 400: 32}
