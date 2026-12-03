@@ -1634,17 +1634,24 @@ class ZapformerEncoder(StreamingEncoder):
             return self.window_size
         return self._context_modes.get(chunk, (left_context, 0))
 
-    def _attention_mask(self, q, k, chunk, window_size=None):
+    def _attention_mask(self, q, k, chunk, window_size=None, left_context=32):
         qc, kc = q // chunk, k // chunk
         base_allowed = qc == kc
         allowed = base_allowed
         if window_size is None and self.dual_mode and isinstance(chunk, Tensor):
+            # Chunk size known only at run time (dynamic-context export): the
+            # window of the matching trained mode, else _context_window's default.
+            known = torch.zeros_like(allowed)
             for mode, window in self._context_modes.items():
                 if mode > 0:
+                    match = chunk == mode
                     allowed = allowed | (
-                        (chunk == mode) & self._attention_mask(q, k, chunk, window)
+                        match & self._attention_mask(q, k, chunk, window)
                     )
-            return allowed
+                    known = known | match
+            return allowed | (
+                ~known & self._attention_mask(q, k, chunk, (left_context, 0))
+            )
         for left, right, query, key in (
             (*(self.window_size if window_size is None else window_size), q, k),
             (*self.chunk_window, qc, kc),
@@ -1747,7 +1754,7 @@ class ZapformerEncoder(StreamingEncoder):
             if self.dual_mode and isinstance(chunk_size, Tensor)
             else self._context_window(chunk_size, left_context)
         )
-        allowed = self._attention_mask(qpos, kpos, chunk_size, window)
+        allowed = self._attention_mask(qpos, kpos, chunk_size, window, left_context)
         # Mask padding and unfilled history.
         past_valid = (
             torch.ones(1, n_past, device=x.device, dtype=torch.bool)
