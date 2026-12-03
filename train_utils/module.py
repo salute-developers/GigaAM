@@ -14,8 +14,6 @@ from torchaudio.transforms import FrequencyMasking, TimeMasking
 from gigaam.decoder import CTCHead, RNNTHead
 from gigaam.model import GigaAMASR, GigaAMDualASR
 
-# Attention history of every streaming mode, in encoder frames (as in all
-# released modes).
 STREAMING_LEFT_CONTEXT = 32
 
 
@@ -46,19 +44,32 @@ def streaming_chunk_frames(encoder: nn.Module, future_ms: int) -> int:
     return int(future_ms // frame_ms)
 
 
-def record_streaming_contexts(cfg, modes: List[int]) -> None:
-    """Add trained future contexts to cfg.streaming.contexts.
+def _listed_contexts(cfg) -> Dict[int, Dict[str, Any]]:
+    """cfg.streaming.contexts by future context in ms (none for SSL backbones)."""
+    streaming = cfg.get("streaming")
+    saved = OmegaConf.to_container(streaming, resolve=True) if streaming else {}
+    return {int(c["future_context_ms"]): c for c in saved.get("contexts", [])}
+
+
+def streaming_left_contexts(cfg, modes: List[int]) -> Dict[int, int]:
+    """Left context per future context: the one in cfg.streaming, which inference
+    uses, else STREAMING_LEFT_CONTEXT."""
+    listed = _listed_contexts(cfg)
+    return {
+        ms: int(listed[ms]["left_context"]) if ms in listed else STREAMING_LEFT_CONTEXT
+        for ms in modes
+    }
+
+
+def record_streaming_contexts(cfg, left_contexts: Dict[int, int]) -> None:
+    """Add trained future contexts, with their left contexts, to cfg.streaming.
 
     Streaming inference and ONNX export look the contexts up there, so a model
     fine-tuned in a new mode (or from an SSL backbone) can run it afterwards.
     """
-    streaming = cfg.get("streaming")  # None for SSL backbones
-    saved = OmegaConf.to_container(streaming, resolve=True) if streaming else {}
-    contexts = {int(c["future_context_ms"]): c for c in saved.get("contexts", [])}
-    for ms in modes:
-        contexts.setdefault(
-            ms, {"future_context_ms": ms, "left_context": STREAMING_LEFT_CONTEXT}
-        )
+    contexts = _listed_contexts(cfg)
+    for ms, left in left_contexts.items():
+        contexts.setdefault(ms, {"future_context_ms": ms, "left_context": left})
     with open_dict(cfg):
         cfg.streaming = {"contexts": [contexts[ms] for ms in sorted(contexts)]}
 
@@ -98,7 +109,11 @@ class GigaAMFineTuner(pl.LightningModule):
             for ms in set(self._streaming_modes + self._val_streaming_modes)
             if ms
         }
-        trained = sorted({ms for ms in self._streaming_modes if ms})
+        # Same left context as inference will use: from cfg.streaming, else default.
+        self._left_context = streaming_left_contexts(
+            model.cfg, list(self._chunk_frames)
+        )
+        trained = {ms: self._left_context[ms] for ms in self._streaming_modes if ms}
         if trained:
             record_streaming_contexts(model.cfg, trained)
         self.save_hyperparameters(ignore=["model", "cli_args"])
@@ -247,7 +262,7 @@ class GigaAMFineTuner(pl.LightningModule):
             # Same chunk-masked pass the model uses for streaming inference.
             kwargs.update(
                 chunk_size=self._chunk_frames[future_ms],
-                left_context=STREAMING_LEFT_CONTEXT,
+                left_context=self._left_context[future_ms],
             )
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self._encoder_frozen()
