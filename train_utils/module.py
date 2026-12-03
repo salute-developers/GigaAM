@@ -25,7 +25,8 @@ def streaming_chunk_frames(encoder: nn.Module, future_ms: int) -> int:
     Any context the architecture can run is accepted, whether or not the
     checkpoint lists it in cfg.streaming (SSL backbones list none): the encoder
     must be dual-mode (chunked attention), and the chunk must be a positive whole
-    number of frames at every downsampling stage.
+    number of frames at every downsampling stage (a multiple of the least common
+    multiple of the downsampling factors).
     """
     frame_ms = getattr(encoder, "frame_shift_ms", None)
     if not getattr(encoder, "dual_mode", False) or not frame_ms:
@@ -33,12 +34,14 @@ def streaming_chunk_frames(encoder: nn.Module, future_ms: int) -> int:
             "Streaming modes need a dual-mode (chunked) encoder, as in the v4_* and "
             "multilingual_v2_* models and their SSL backbones"
         )
-    stack = max(getattr(encoder, "downsampling_factor", (1,)))
+    factors = tuple(getattr(encoder, "downsampling_factor", (1,)))
+    stack = math.lcm(*factors)
     step = int(frame_ms * stack)
     if future_ms <= 0 or future_ms % step:
         raise ValueError(
             f"Unsupported future context {future_ms} ms: use a positive multiple of "
-            f"{step} ms ({frame_ms:g} ms frames x downsampling {stack})"
+            f"{step} ms ({frame_ms:g} ms frames x {stack}, the least common multiple "
+            f"of the downsampling factors {factors})"
         )
     return int(future_ms // frame_ms)
 
