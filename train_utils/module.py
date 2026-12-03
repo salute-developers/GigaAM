@@ -17,33 +17,6 @@ from gigaam.model import GigaAMASR, GigaAMDualASR
 STREAMING_LEFT_CONTEXT = 32
 
 
-def streaming_chunk_frames(encoder: nn.Module, future_ms: int) -> int:
-    """Chunk size in encoder frames for a future context in ms.
-
-    Any context the architecture can run is accepted, whether or not the
-    checkpoint lists it in cfg.streaming (SSL backbones list none): the encoder
-    must be dual-mode (chunked attention), and the chunk must be a positive whole
-    number of frames at every downsampling stage (a multiple of the least common
-    multiple of the downsampling factors).
-    """
-    frame_ms = getattr(encoder, "frame_shift_ms", None)
-    if not getattr(encoder, "dual_mode", False) or not frame_ms:
-        raise ValueError(
-            "Streaming modes need a dual-mode (chunked) encoder, as in the v4_* and "
-            "multilingual_v2_* models and their SSL backbones"
-        )
-    factors = tuple(getattr(encoder, "downsampling_factor", (1,)))
-    stack = math.lcm(*factors)
-    step = int(frame_ms * stack)
-    if future_ms <= 0 or future_ms % step:
-        raise ValueError(
-            f"Unsupported future context {future_ms} ms: use a positive multiple of "
-            f"{step} ms ({frame_ms:g} ms frames x {stack}, the least common multiple "
-            f"of the downsampling factors {factors})"
-        )
-    return int(future_ms // frame_ms)
-
-
 def _listed_contexts(cfg) -> Dict[int, Dict[str, Any]]:
     """cfg.streaming.contexts by future context in ms (none for SSL backbones)."""
     streaming = cfg.get("streaming")
@@ -100,18 +73,18 @@ class GigaAMFineTuner(pl.LightningModule):
         super().__init__()
         # Future contexts in ms sampled per training batch (0 = full context) and
         # extra ones to validate in; the trained ones are saved in the model cfg.
-        self._streaming_modes = [int(ms) for ms in streaming_modes or []]
-        self._val_streaming_modes = sorted(
-            {int(ms) for ms in val_streaming_modes or [] if ms}
-        )
-        self._chunk_frames = {
-            ms: streaming_chunk_frames(model.encoder, ms)
-            for ms in set(self._streaming_modes + self._val_streaming_modes)
-            if ms
-        }
+        self._streaming_modes = list(streaming_modes or [])
+        self._val_streaming_modes = [ms for ms in val_streaming_modes or [] if ms]
+        modes = self._streaming_modes + self._val_streaming_modes
+        if any(modes):
+            encoder = model.encoder
+            step = encoder.frame_shift_ms * math.lcm(*encoder.downsampling_factor)
+            assert all(
+                ms % step == 0 for ms in modes
+            ), f"Streaming modes must be multiples of {step:g} ms: {modes}"
         # Same left context as inference will use: from cfg.streaming, else default.
         self._left_context = streaming_left_contexts(
-            model.cfg, list(self._chunk_frames)
+            model.cfg, sorted({ms for ms in modes if ms})
         )
         trained = {ms: self._left_context[ms] for ms in self._streaming_modes if ms}
         if trained:
@@ -261,7 +234,7 @@ class GigaAMFineTuner(pl.LightningModule):
         if future_ms:
             # Same chunk-masked pass the model uses for streaming inference.
             kwargs.update(
-                chunk_size=self._chunk_frames[future_ms],
+                chunk_size=int(future_ms // self.encoder.frame_shift_ms),
                 left_context=self._left_context[future_ms],
             )
         with torch.set_grad_enabled(

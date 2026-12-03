@@ -474,23 +474,14 @@ def test_streaming_modes_any_compatible_context():
     import torch
     from omegaconf import open_dict
     from test_language import tiny_conditioned
-    from test_streaming import tiny_model
 
-    from train_utils.module import GigaAMFineTuner, streaming_chunk_frames
+    from train_utils.module import GigaAMFineTuner
 
     def saved_contexts(tuner):
         contexts = tuner.hparams["model_cfg"]["streaming"]["contexts"]
         return {c["future_context_ms"]: c["left_context"] for c in contexts}
 
-    # 40 ms frames, downsampling factors (1, 2): multiples of 80 ms
     model = tiny_conditioned()
-    assert streaming_chunk_frames(model.encoder, 400) == 10
-    for future_ms in (200, 0, -80):
-        with pytest.raises(ValueError, match="multiple of 80 ms"):
-            streaming_chunk_frames(model.encoder, future_ms)
-    with pytest.raises(ValueError, match="dual-mode"):
-        streaming_chunk_frames(tiny_model().encoder, 160)
-
     # A listed mode keeps its left context, others get 32; trained modes are saved.
     with open_dict(model.cfg):
         model.cfg.streaming.contexts[1].left_context = 64  # 320 ms
