@@ -468,3 +468,21 @@ def test_dual_finetune_gradients_and_reload(tmp_path, kind):
         restored.decodings["e2e"].tokenizer.vocab
         != restored.decodings["raw"].tokenizer.vocab
     )
+
+
+def test_streaming_modes_from_ssl():
+    import torch
+    from omegaconf import open_dict
+    from test_language import tiny_conditioned
+
+    from train_utils.module import GigaAMFineTuner
+
+    model = tiny_conditioned()
+    with open_dict(model.cfg):
+        del model.cfg.streaming  # SSL backbones have no cfg.streaming
+    blank = model.decodings["raw"].blank_id
+    tuner = GigaAMFineTuner(model, blank, streaming_modes=[0, 160, 400])
+    contexts = tuner.hparams["model_cfg"]["streaming"]["contexts"]
+    assert [c["future_context_ms"] for c in contexts] == [160, 400]
+    encoded, _ = tuner._encode(torch.randn(1, 771), torch.tensor([771]), future_ms=400)
+    assert encoded.isfinite().all()

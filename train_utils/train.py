@@ -76,6 +76,10 @@ def parse_args() -> argparse.Namespace:
     vocab_src.add_argument("--vocab", type=str, default=None)
     vocab_src.add_argument("--build_vocab_from_manifest", action="store_true")
     p.add_argument("--save_vocab", type=str, default=None)
+    p.add_argument(
+        "--streaming_modes", nargs="+", type=lambda x: 0 if x == "fc" else int(x)
+    )
+    p.add_argument("--val_streaming_modes", nargs="+", type=int)
 
     args = p.parse_args()
     assert (args.max_steps is not None) ^ (
@@ -201,6 +205,8 @@ def main():
         time_width=args.time_width,
         cli_args=vars(args),
         language=args.language,
+        streaming_modes=args.streaming_modes,
+        val_streaming_modes=args.val_streaming_modes,
     )
 
     ckpt_cb = ModelCheckpoint(

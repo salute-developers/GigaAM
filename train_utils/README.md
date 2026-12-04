@@ -120,6 +120,8 @@ python train.py \
 | `--vocab` | `None` | Target vocabulary file (SSL backbone only): a `.json` list |
 | `--build_vocab_from_manifest` | off | Derive the character vocabulary from the train manifest transcriptions (SSL backbone only) |
 | `--save_vocab` | `None` | Optional path to dump the resolved vocabulary as JSON |
+| `--streaming_modes` | `None` | Future contexts in ms sampled per training batch, `fc` for full context, e.g. `fc fc fc 160 320 640`; multiples of 80 ms. Trained contexts are added to `cfg.streaming` |
+| `--val_streaming_modes` | `None` | Extra future contexts in ms to report validation WER for (`val/wer_s<ms>`) |
 
 #### Scheduling (epochs vs steps)
 
