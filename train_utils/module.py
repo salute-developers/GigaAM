@@ -39,8 +39,6 @@ class GigaAMFineTuner(pl.LightningModule):
         val_streaming_modes: Optional[List[int]] = None,
     ):
         super().__init__()
-        # Future contexts in ms sampled per training batch (0 = full context) and
-        # extra ones to validate in; the trained ones are saved in the model cfg.
         self._streaming_modes = list(streaming_modes or [])
         self._val_streaming_modes = [ms for ms in val_streaming_modes or [] if ms]
         modes = self._streaming_modes + self._val_streaming_modes
@@ -52,8 +50,7 @@ class GigaAMFineTuner(pl.LightningModule):
             ), f"Streaming modes must be multiples of {step:g} ms: {modes}"
         trained = sorted({ms for ms in self._streaming_modes if ms})
         if trained:
-            # Add new trained contexts to cfg.streaming (absent in SSL backbones), so
-            # streaming inference and export can run them; 32 is the encoder default.
+            # Let streaming inference and export run the trained contexts.
             streaming = model.cfg.get("streaming")
             contexts = OmegaConf.to_container(streaming.contexts) if streaming else []
             listed = {c["future_context_ms"] for c in contexts}

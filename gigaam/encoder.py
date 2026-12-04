@@ -1624,12 +1624,7 @@ class ZapformerEncoder(StreamingEncoder):
         return self._attention_mask(q, k, chunk, window_size)
 
     def _context_window(self, chunk, left_context=32):
-        """Attention window (left, right) in frames for a chunk size.
-
-        Released modes keep their trained window; any other chunk size sees
-        left_context frames of history and nothing past its own chunk, as all
-        released streaming modes do.
-        """
+        """Attention window of a chunk size; untrained sizes get (left_context, 0)."""
         if not self.dual_mode:
             return self.window_size
         return self._context_modes.get(chunk, (left_context, 0))
@@ -1639,8 +1634,6 @@ class ZapformerEncoder(StreamingEncoder):
         base_allowed = qc == kc
         allowed = base_allowed
         if window_size is None and self.dual_mode and isinstance(chunk, Tensor):
-            # Chunk size known only at run time (dynamic-context export): the
-            # window of the matching trained mode, else _context_window's default.
             known = torch.zeros_like(allowed)
             for mode, window in self._context_modes.items():
                 if mode > 0:
