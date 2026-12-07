@@ -1,11 +1,12 @@
 import math
+import random
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import editdistance
 import pytorch_lightning as pl
 import torch
 import torch.distributed as dist
-from omegaconf import OmegaConf
+from omegaconf import OmegaConf, open_dict
 from torch import Tensor, nn
 from torchaudio.functional import rnnt_loss as _ta_rnnt_loss
 from torchaudio.transforms import FrequencyMasking, TimeMasking
@@ -34,8 +35,33 @@ class GigaAMFineTuner(pl.LightningModule):
         cli_args: Optional[Dict[str, Any]] = None,
         language: Optional[str] = None,
         head_lr_multiplier: float = 1.0,
+        streaming_modes: Optional[List[int]] = None,
+        val_streaming_modes: Optional[List[int]] = None,
     ):
         super().__init__()
+        self._streaming_modes = list(streaming_modes or [])
+        self._val_streaming_modes = [ms for ms in val_streaming_modes or [] if ms]
+        modes = self._streaming_modes + self._val_streaming_modes
+        if any(modes):
+            encoder = model.encoder
+            step = encoder.frame_shift_ms * math.lcm(*encoder.downsampling_factor)
+            assert all(
+                ms % step == 0 for ms in modes
+            ), f"Streaming modes must be multiples of {step:g} ms: {modes}"
+        trained = sorted({ms for ms in self._streaming_modes if ms})
+        if trained:
+            # Let streaming inference and export run the trained contexts.
+            streaming = model.cfg.get("streaming")
+            contexts = [dict(c) for c in streaming.contexts] if streaming else []
+            listed = {c["future_context_ms"] for c in contexts}
+            contexts += [
+                {"future_context_ms": ms, "left_context": 32}
+                for ms in trained
+                if ms not in listed
+            ]
+            contexts.sort(key=lambda c: c["future_context_ms"])
+            with open_dict(model.cfg):
+                model.cfg.streaming = {"contexts": contexts}
         self.save_hyperparameters(ignore=["model", "cli_args"])
         if cli_args is not None:
             self.save_hyperparameters(cli_args)
@@ -66,6 +92,7 @@ class GigaAMFineTuner(pl.LightningModule):
         )
         self.hparams["language"] = self._language
         self._blank_id = blank_id
+        self._val_mode_errors: Dict[int, List[float]] = {}
         self._rnnt_subbatch_size = rnnt_subbatch_size
         self._freeze_encoder_epochs = freeze_encoder_epochs
 
@@ -158,7 +185,9 @@ class GigaAMFineTuner(pl.LightningModule):
             fused_log_softmax=True,
         )
 
-    def _encode(self, wavs: Tensor, wav_lens: Tensor) -> Tuple[Tensor, Tensor]:
+    def _encode(
+        self, wavs: Tensor, wav_lens: Tensor, future_ms: Optional[int] = None
+    ) -> Tuple[Tensor, Tensor]:
         amp_dev = next(self.parameters()).device.type
         with torch.amp.autocast(amp_dev, enabled=False):
             features, feat_lens = self.preprocessor(wavs.float(), wav_lens)
@@ -173,6 +202,11 @@ class GigaAMFineTuner(pl.LightningModule):
             else None
         )
         kwargs = {"lang_embedding": embedding} if embedding is not None else {}
+        if future_ms is None and self.training and self._streaming_modes:
+            future_ms = random.choice(self._streaming_modes)
+        if future_ms:
+            # Same chunk-masked pass the model uses for streaming inference.
+            kwargs.update(chunk_size=int(future_ms // self.encoder.frame_shift_ms))
         with torch.set_grad_enabled(
             torch.is_grad_enabled() and not self._encoder_frozen()
         ):
@@ -330,6 +364,12 @@ class GigaAMFineTuner(pl.LightningModule):
         errs, wds = self._errors(encoded, enc_lens, labels)
         self._val_errors += errs
         self._val_words += wds
+        for ms in self._val_streaming_modes:
+            enc_s, len_s = self._encode(wavs, wav_lens, future_ms=ms)
+            errs, wds = self._errors(enc_s, len_s, labels)
+            total = self._val_mode_errors.setdefault(ms, [0, 0])
+            total[0] += errs
+            total[1] += wds
         self.log("val/loss", loss, sync_dist=True, batch_size=wavs.size(0))
 
     def on_validation_epoch_end(self):
@@ -339,6 +379,16 @@ class GigaAMFineTuner(pl.LightningModule):
             dist.all_reduce(errs_t, op=dist.ReduceOp.SUM)
             dist.all_reduce(wds_t, op=dist.ReduceOp.SUM)
         self._val_errors = self._val_words = 0
+        for ms in self._val_streaming_modes:
+            e, w = self._val_mode_errors.pop(ms, [0, 0])
+            mode_t = torch.tensor([e, w], device=self.device, dtype=torch.float64)
+            if self.trainer.world_size > 1 and dist.is_initialized():
+                dist.all_reduce(mode_t, op=dist.ReduceOp.SUM)
+            if mode_t[1].item() > 0:
+                mode_wer = (mode_t[0] / mode_t[1]).item()
+                self.log(f"val/wer_s{ms}", mode_wer, sync_dist=False)
+                if self.trainer.is_global_zero:
+                    print(f"  [val] streaming {ms} ms: val/wer={mode_wer:.4f}")
         if wds_t.item() <= 0:
             return
         wer = (errs_t / wds_t).item()

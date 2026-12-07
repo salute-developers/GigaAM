@@ -61,6 +61,34 @@ def test_zapformer_padding_and_gradients():
     )
 
 
+@pytest.mark.parametrize("chunk", [8, 10])
+def test_zapformer_untrained_chunk_size(chunk):
+    # 8 frames has a trained window; 10 falls back to (left_context, 0).
+    torch.manual_seed(7)
+    model = hydra.utils.instantiate(tiny_conditioned().cfg.encoder).eval()
+    q = torch.arange(48)[:, None]
+    static = model._attention_mask(q, q.T, chunk, model._context_window(chunk, 32))
+    torch.testing.assert_close(
+        model._attention_mask(q, q.T, torch.tensor(chunk)), static
+    )
+    x = torch.randn(1, 8, 6 * 4 * chunk + 13)
+    lengths = torch.tensor([x.shape[-1]])
+    step = model.subsampling_factor * chunk
+    with torch.inference_mode():
+        expected, _ = model(x, lengths, chunk_size=chunk, left_context=32)
+        state, pieces = model.create_stream_state(chunk, 32), []
+        for start in range(0, x.shape[-1], step):
+            piece = x[:, :, start : start + step]
+            output, _, state = model(
+                piece,
+                torch.tensor([piece.shape[-1]]),
+                state=state,
+                final=start + step >= x.shape[-1],
+            )
+            pieces.append(output)
+    torch.testing.assert_close(torch.cat(pieces, -1), expected)
+
+
 def test_streaming_subsampling_zero_radius_does_not_replay_frames():
     torch.manual_seed(11)
     model = StridingSubsampling("conv1d", 2, 2, 8, 8, 8).eval()
