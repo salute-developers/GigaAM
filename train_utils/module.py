@@ -52,7 +52,7 @@ class GigaAMFineTuner(pl.LightningModule):
         if trained:
             # Let streaming inference and export run the trained contexts.
             streaming = model.cfg.get("streaming")
-            contexts = OmegaConf.to_container(streaming.contexts) if streaming else []
+            contexts = [dict(c) for c in streaming.contexts] if streaming else []
             listed = {c["future_context_ms"] for c in contexts}
             contexts += [
                 {"future_context_ms": ms, "left_context": 32}
