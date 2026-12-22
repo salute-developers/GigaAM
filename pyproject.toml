@@ -18,7 +18,7 @@ dependencies = [
     "numpy==2.*",
     "omegaconf==2.3.*",
     "onnx==1.19.*",
-    "onnxruntime==1.23.*",
+    "onnxruntime>=1.23,<2",
     "soundfile",
     "sentencepiece",
     "tqdm",
