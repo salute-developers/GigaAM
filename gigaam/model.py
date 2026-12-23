@@ -7,7 +7,7 @@ from torch import Tensor, nn
 from torch.utils.data import DataLoader
 
 from .decoder import CTCHead, DualASRExport
-from .preprocess import SAMPLE_RATE, load_audio
+from .preprocess import SAMPLE_RATE, FeatureExtractor, load_audio
 from .types import LongformTranscriptionResult, Segment, TranscriptionResult, Word
 from .utils import (
     AudioDataset,
@@ -89,11 +89,19 @@ class GigaAM(nn.Module):
         self, wav_file: str, max_samples: Optional[int] = None
     ) -> Tuple[Tensor, Tensor]:
         """
-        Prepare audio on the model device, optionally rejecting overlong input first.
+        Validate the waveform length before moving audio to the model device.
         """
         wav = load_audio(wav_file)
         if max_samples is not None and wav.numel() > max_samples:
             raise ValueError("Too long wav file, use 'transcribe_longform' method.")
+        if isinstance(self.preprocessor, FeatureExtractor) and self.preprocessor.center:
+            # Reflection padding on either side must be shorter than the waveform.
+            minimum = self.preprocessor.n_fft // 2 + 1
+            if wav.numel() < minimum:
+                raise ValueError(
+                    f"Too short wav file: expected at least {minimum} samples, "
+                    f"got {wav.numel()}."
+                )
         wav = wav.to(device=self._device, dtype=torch.float32).unsqueeze(0)
         length = torch.full([1], wav.shape[-1], device=self._device)
         return wav, length
