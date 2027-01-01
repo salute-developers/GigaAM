@@ -129,3 +129,37 @@ def test_zapformer_rejects_flash():
         ZapformerEncoder(flash_attn=True)
     with pytest.raises(NotImplementedError, match="not supported for Zapformer"):
         _apply_flash_policy(tiny_conditioned().cfg, True, torch.device("cpu"))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_zapformer_low_precision_without_autocast(dtype):
+    torch.manual_seed(7)
+    model = hydra.utils.instantiate(tiny_conditioned().cfg.encoder).eval()
+    with torch.no_grad():
+        for module in model.modules():
+            if hasattr(module, "weighted_mean"):
+                module.weighted_mean.weights.fill_(0.5)
+    model = model.to(dtype)
+    x = torch.randn(2, 8, 35, dtype=dtype)
+    lengths = torch.tensor([35, 29])
+    step = model.subsampling_factor * 8
+    with torch.inference_mode():
+        output, actual_lengths = model(x, lengths)
+        chunked, chunked_lengths = model(x, lengths, chunk_size=8, left_context=32)
+        state, pieces = model.create_stream_state(8, 32), []
+        for start in range(0, x.shape[-1], step):
+            piece = x[:1, :, start : start + step]
+            piece_out, _, state = model(
+                piece,
+                torch.tensor([piece.shape[-1]]),
+                state=state,
+                final=start + step >= x.shape[-1],
+            )
+            pieces.append(piece_out)
+    streamed = torch.cat(pieces, -1)
+    assert output.dtype == dtype and output.isfinite().all()
+    assert actual_lengths.tolist() == [9, 8]
+    assert chunked.dtype == dtype and chunked.isfinite().all()
+    assert chunked_lengths.tolist() == [9, 8]
+    assert streamed.dtype == dtype and streamed.isfinite().all()
+    assert streamed.shape == (1, 8, 9)

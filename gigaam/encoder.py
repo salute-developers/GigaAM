@@ -1372,7 +1372,7 @@ class ZapformerConvolution(nn.Module):
         mean = (context.to(accum.dtype) @ accum) / context.sum(
             -1, keepdim=True
         ).clamp_min(1)
-        mean = mean * self.weighted_mean.weights
+        mean = (mean * self.weighted_mean.weights).to(x.dtype)
         y = x.transpose(1, 2)
         if cache is not None:
             cache.mean = history[:, -cache_len:] if cache_len else history[:, :0]
