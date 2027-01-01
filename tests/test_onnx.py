@@ -9,7 +9,7 @@ from test_streaming import tiny_model
 
 import gigaam
 from gigaam.decoding import Tokenizer
-from gigaam.model import GigaAMDualASR
+from gigaam.model import GigaAM, GigaAMDualASR
 from gigaam.onnx_utils import OnnxGigaAMStreaming, _Model, infer_onnx, load_onnx
 from gigaam.streaming import GigaAMStreaming
 from gigaam.utils import _namespace_onnx_external_data, download_short_audio
@@ -364,6 +364,30 @@ def test_mixed_cache_output_is_normalized_for_next_packet(tmp_path, provider):
         actual = actual.cpu().numpy()
     assert actual.dtype == np.float16
     np.testing.assert_array_equal(actual, np.full((1, 2), 2, dtype=np.float16))
+
+
+def test_zapformer_fp16_onnx_export(tmp_path):
+    torch.manual_seed(7)
+    wave = torch.randn(1024)
+
+    dual = tiny_conditioned()
+    dual.to_onnx(tmp_path / "dual", dtype=torch.float16)
+    dual_sessions, dual_cfg = load_onnx(tmp_path / "dual", dual.cfg.model_name)
+    dual_out = infer_onnx(
+        [wave], dual_cfg, dual_sessions, language="ru-en", progress=False
+    )
+    assert set(dual_out) == {"raw", "e2e"}
+    assert all(isinstance(rows[0], str) for rows in dual_out.values())
+
+    ssl_cfg = dual.cfg.copy()
+    ssl_cfg.model_name = "tiny_zapformer_ssl"
+    del ssl_cfg.heads, ssl_cfg.decodings, ssl_cfg.language_conditioning
+    ssl = GigaAM(ssl_cfg).eval()
+    ssl.to_onnx(tmp_path / "ssl", dtype=torch.float16)
+    ssl_sessions, ssl_cfg = load_onnx(tmp_path / "ssl", ssl.cfg.model_name)
+    ssl_out = infer_onnx([wave], ssl_cfg, ssl_sessions, progress=False)
+    assert len(ssl_out) == 1
+    assert ssl_out[0].dtype == np.float16 and np.isfinite(ssl_out[0]).all()
 
 
 if __name__ == "__main__":
